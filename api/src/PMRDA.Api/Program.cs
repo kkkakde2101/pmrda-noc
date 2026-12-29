@@ -8,6 +8,7 @@ using PMRDA.Api.Data;
 using PMRDA.Api.Domain;
 using PMRDA.Api.Features.Applications;
 using PMRDA.Api.Features.Auth;
+using PMRDA.Api.Features.Payments;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -17,6 +18,10 @@ builder.Services.AddDbContext<AppDbContext>(o =>
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentUser, HttpCurrentUser>();
+
+builder.Services.Configure<RazorpayOptions>(builder.Configuration.GetSection("Razorpay"));
+builder.Services.AddHttpClient<RazorpayClient>();
+builder.Services.AddScoped<PaymentService>();
 
 var jwt = builder.Configuration.GetSection("Jwt").Get<JwtOptions>() ?? new JwtOptions();
 builder.Services

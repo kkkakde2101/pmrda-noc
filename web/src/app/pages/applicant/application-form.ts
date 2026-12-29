@@ -1,11 +1,14 @@
-import { ChangeDetectionStrategy, Component, inject, signal, computed } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { DecimalPipe } from '@angular/common';
 import { FormBuilder, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import { MockNocService } from '../../core/mock.service';
 import { NOC_TYPE_LABELS, NocType, TreeInventoryItem } from '../../core/models';
 import { treesRequired, problemMessage } from '../../core/support';
-import { MockPaymentService, PaymentModal, PaymentResult } from '../../shared/payment-modal';
+import { AuthService } from '../../core/auth.service';
+import { DraftStore } from '../../core/draft-store';
+import { Payment, PaymentConfig, PaymentService } from '../../core/payment.service';
 
 const PROVISIONAL_CHECKLIST = [
   { num: 1, label: 'Application letter with address, mobile number and reasons for obtaining Tree Cutting NOC' },
@@ -43,7 +46,9 @@ const FINAL_CHECKLIST = [
 
 @Component({
   selector: 'app-application-form',
-  imports: [ReactiveFormsModule, FormsModule, RouterLink, PaymentModal, DecimalPipe],
+  // Browser Back from the bank's page can restore this page mid-redirect.
+  host: { '(window:pageshow)': 'paying.set(false)' },
+  imports: [ReactiveFormsModule, FormsModule, RouterLink, DecimalPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="page-header">
@@ -85,7 +90,7 @@ const FINAL_CHECKLIST = [
               <div class="field">
                 <label>Mobile Number <span class="req">*</span></label>
                 <input class="input" formControlName="mobileNumber" placeholder="10-digit mobile number">
-                @if (s1() && detailsForm.get('mobileNumber')?.invalid) { <span class="field-error">Required</span> }
+                @if (s1() && detailsForm.get('mobileNumber')?.invalid) { <span class="field-error">Enter a valid 10-digit mobile number</span> }
               </div>
               <div class="field full">
                 <label>Address <span class="req">*</span></label>
@@ -289,17 +294,25 @@ const FINAL_CHECKLIST = [
                     @if (challanPaid()) {
                       <div class="checklist-uploaded ok">
                         <i class="fa-solid fa-circle-check"></i>
-                        <strong>₹{{ challanPaid()!.amount.toLocaleString('en-IN') }} paid</strong>
+                        <strong>₹{{ challanPaid()!.amountPaise / 100 | number }} paid</strong>
                         &nbsp;·&nbsp; Challan: <span style="font-family:monospace;font-size:12px">{{ challanPaid()!.challanNumber }}</span>
                         &nbsp;·&nbsp; <span style="font-size:12px;color:#666">{{ challanPaid()!.paymentId }}</span>
                       </div>
                     } @else {
                       <div class="checklist-uploaded">
-                        <button class="btn btn-sm pay-online-btn" (click)="showPayment.set(true)">
-                          <i class="fa-solid fa-credit-card"></i> Pay Online ₹{{ paymentFee() | number }}
+                        <button class="btn btn-sm pay-online-btn" [disabled]="paying() || !payConfig()?.configured" (click)="payOnline()">
+                          @if (paying()) { <i class="fa-solid fa-spinner fa-spin"></i> Opening bank page... }
+                          @else {
+                            <i class="fa-solid fa-credit-card"></i> Pay Online
+                            @if (payConfig(); as c) { ₹{{ c.amountPaise / 100 | number }} }
+                          }
                         </button>
-                        <span class="text-muted" style="font-size:12px">HDFC · UPI · Cards · Net Banking</span>
+                        <span class="text-muted" style="font-size:12px">Opens the secure HDFC Collect Now page. Your entries are kept on this device.</span>
                       </div>
+                      @if (payConfig() && !payConfig()!.configured) {
+                        <span class="field-error">Online payment is not available yet.</span>
+                      }
+                      @if (payError()) { <span class="field-error">{{ payError() }}</span> }
                     }
                   } @else {
                     <!-- Regular file upload -->
@@ -425,7 +438,7 @@ const FINAL_CHECKLIST = [
             @if (challanPaid()) {
               <div class="review-section">
                 <h4>Payment</h4>
-                <p><i class="fa-solid fa-circle-check text-success"></i> ₹{{ challanPaid()!.amount.toLocaleString('en-IN') }} paid<br>
+                <p><i class="fa-solid fa-circle-check text-success"></i> ₹{{ challanPaid()!.amountPaise / 100 | number }} paid<br>
                 <span style="font-family:monospace;font-size:12px">{{ challanPaid()!.challanNumber }}</span></p>
               </div>
             }
@@ -448,14 +461,6 @@ const FINAL_CHECKLIST = [
           @else { <i class="fa-solid fa-paper-plane"></i> Submit Application }
         </button>
       </div>
-    }
-
-    <!-- Razorpay payment modal -->
-    @if (showPayment()) {
-      <app-payment-modal
-        [amount]="paymentFee()"
-        (paid)="onPaymentDone($event)"
-        (cancelled)="showPayment.set(false)" />
     }
   `,
   styles: `
@@ -490,12 +495,15 @@ const FINAL_CHECKLIST = [
       padding: 7px 16px; font-weight: 600; cursor: pointer; font-size: 13px;
       display: inline-flex; align-items: center; gap: 6px; transition: background .15s;
     }
-    .pay-online-btn:hover { background: #3b6fd4; }
+    .pay-online-btn:hover:not(:disabled) { background: #3b6fd4; }
+    .pay-online-btn:disabled { opacity: .6; cursor: not-allowed; }
   `,
 })
 export class ApplicationForm {
   private readonly svc = inject(MockNocService);
-  private readonly paySvc = inject(MockPaymentService);
+  private readonly payments = inject(PaymentService);
+  private readonly drafts = inject(DraftStore);
+  private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
 
   // NOC type selection is hidden — all new applications are Tree Cutting NOC (stored as 'Provisional').
@@ -508,13 +516,12 @@ export class ApplicationForm {
   protected readonly proposedPlantation = signal('');
   protected readonly editingIndex = signal<number | null>(null);
   protected readonly uploadedFiles = signal<Record<number, File>>({});
-  protected readonly showPayment = signal(false);
-  protected readonly challanPaid = signal<PaymentResult | null>(null);
+  protected readonly payConfig = signal<PaymentConfig | null>(null);
+  protected readonly payError = signal<string | null>(null);
+  protected readonly paying = signal(false);
+  protected readonly challanPaid = signal<Payment | null>(null);
+  private draftRef: string = crypto.randomUUID();
   protected undertakingAgreed = false;
-
-  protected readonly paymentFee = computed(() =>
-    this.paySvc.calculateFee(this.selectedType() ?? 'Provisional', this.treeInventory().length)
-  );
 
   protected treeEdit: Partial<TreeInventoryItem> = {};
   private treeIsNew = false;
@@ -529,7 +536,7 @@ export class ApplicationForm {
 
   protected readonly detailsForm = inject(FormBuilder).nonNullable.group({
     applicantName: ['', Validators.required],
-    mobileNumber: ['', Validators.required],
+    mobileNumber: ['', [Validators.required, Validators.pattern(/^[6-9]\d{9}$/)]],
     applicantAddress: ['', Validators.required],
     age: [null as number | null],
     occupation: [''],
@@ -544,6 +551,14 @@ export class ApplicationForm {
     googleCoordinatesLast5Years: [''],
     provisionalNocNumber: [''],
   });
+
+  constructor() {
+    this.payments.config().subscribe({
+      next: (c) => this.payConfig.set(c),
+      error: (err: unknown) => this.payError.set(problemMessage(err)),
+    });
+    void this.restoreDraft();
+  }
 
   protected nocTypeLabel() {
     return NOC_TYPE_LABELS[this.selectedType() ?? 'Provisional'];
@@ -631,9 +646,53 @@ export class ApplicationForm {
     URL.revokeObjectURL(url);
   }
 
-  protected onPaymentDone(result: PaymentResult) {
-    this.challanPaid.set(result);
-    this.showPayment.set(false);
+  protected async payOnline() {
+    this.payError.set(null);
+    this.paying.set(true);
+    const v = this.detailsForm.getRawValue();
+    try {
+      const { payment, checkout } = await firstValueFrom(this.payments.start({
+        draftRef: this.draftRef, name: v.applicantName, contact: v.mobileNumber, email: this.auth.me()?.email,
+      }));
+      if (payment.status === 'Paid') {
+        this.challanPaid.set(payment);
+        this.paying.set(false);
+        return;
+      }
+      // The bank's page replaces this one, so everything entered so far must be saved first.
+      await this.drafts.save(this.userId(), {
+        draftRef: this.draftRef, paymentId: payment.id, details: v, trees: this.treeInventory(),
+        proposedPlantation: this.proposedPlantation(), files: this.uploadedFiles(),
+        undertakingAgreed: this.undertakingAgreed,
+      });
+      if (checkout) this.payments.redirectToCheckout(checkout);
+      else void this.router.navigate(['/payment', payment.id]);
+    } catch (err: unknown) {
+      this.paying.set(false);
+      this.payError.set(err instanceof DOMException
+        ? 'Your entries could not be saved on this device, so payment was not started. Free some space or leave private browsing, then try again.'
+        : problemMessage(err));
+    }
+  }
+
+  private async restoreDraft() {
+    const draft = await this.drafts.load(this.userId()).catch(() => undefined);
+    if (!draft) return;
+    this.draftRef = draft.draftRef;
+    this.detailsForm.patchValue(draft.details);
+    this.treeInventory.set(draft.trees);
+    this.proposedPlantation.set(draft.proposedPlantation);
+    this.uploadedFiles.set(draft.files);
+    this.undertakingAgreed = draft.undertakingAgreed;
+    this.step.set(3);
+    this.payments.status(draft.paymentId).subscribe({
+      next: (p) => { if (p.status === 'Paid') this.challanPaid.set(p); },
+      error: (err: unknown) => this.payError.set(problemMessage(err)),
+    });
+  }
+
+  private userId() {
+    return this.auth.me()?.id ?? 0;
   }
 
   protected submit() {
@@ -649,10 +708,18 @@ export class ApplicationForm {
     this.busy.set(true);
     this.error.set(null);
     const v = this.detailsForm.getRawValue();
-    this.svc.createApplication({ nocType: this.selectedType()!, ...v } as any).subscribe({
+    const paid = this.challanPaid();
+    const challan = paid && {
+      challanNumber: paid.challanNumber, challanAmount: paid.amountPaise / 100,
+      challanDate: paid.paidAt, gatewayPaymentId: paid.paymentId,
+    };
+    this.svc.createApplication({ nocType: this.selectedType()!, ...v, ...challan } as any).subscribe({
       next: (app) => {
         this.svc.submitApplication(app.id).subscribe({
-          next: (submitted) => void this.router.navigate(['/applications', submitted.id]),
+          next: (submitted) => {
+            void this.drafts.clear(this.userId()).catch(() => undefined);
+            void this.router.navigate(['/applications', submitted.id]);
+          },
           error: () => this.busy.set(false),
         });
       },

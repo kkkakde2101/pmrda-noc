@@ -4,12 +4,18 @@ import { Router } from '@angular/router';
 import { catchError, throwError } from 'rxjs';
 import { AuthService } from './auth.service';
 
+const basePath = new URL('.', document.baseURI).pathname.replace(/\/$/, '');
+
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const auth = inject(AuthService);
   const router = inject(Router);
   const token = auth.token();
-  const request = token && req.url.startsWith('/api/')
-    ? req.clone({ setHeaders: { Authorization: `Bearer ${token}` } })
+  // The portal may be hosted under a sub-path (e.g. /smartcity/tree-noc/), so API calls follow <base href>.
+  const request = req.url.startsWith('/api/')
+    ? req.clone({
+        url: basePath + req.url,
+        setHeaders: token ? { Authorization: `Bearer ${token}` } : {},
+      })
     : req;
 
   return next(request).pipe(

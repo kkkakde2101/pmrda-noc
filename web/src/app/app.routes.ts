@@ -46,6 +46,12 @@ export const routes: Routes = [
         title: 'Edit Application · PMRDA',
         loadComponent: () => import('./pages/applicant/application-form').then((m) => m.ApplicationForm),
       },
+      {
+        path: 'payment/:id',
+        canActivate: [permissionGuard(P.applicationsCreate)],
+        title: 'Payment Status · PMRDA',
+        loadComponent: () => import('./pages/applicant/payment-result').then((m) => m.PaymentResult),
+      },
       // ---- Staff review ----
       {
         path: 'review',

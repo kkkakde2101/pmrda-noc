@@ -27,7 +27,7 @@ public sealed class AuthController(AppDbContext db, IOptions<JwtOptions> jwtOpts
         return new LoginResponse(token.Token, token.ExpiresAt);
     }
 
-    [HttpGet("me")]
+    [Authorize, HttpGet("me")]
     public async Task<ActionResult<MeResponse>> Me(CancellationToken ct)
     {
         var id = int.Parse(User.FindFirstValue(JwtRegisteredClaimNames.Sub) ?? "0");
@@ -47,7 +47,7 @@ public sealed class AuthController(AppDbContext db, IOptions<JwtOptions> jwtOpts
         return new MeResponse(user.Id, user.LoginName, user.FullName, user.Email, user.Role.ToString(), permissions, user.MustChangePassword);
     }
 
-    [HttpPost("change-password")]
+    [Authorize, HttpPost("change-password")]
     public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordInput input, CancellationToken ct)
     {
         var id = int.Parse(User.FindFirstValue(JwtRegisteredClaimNames.Sub) ?? "0");

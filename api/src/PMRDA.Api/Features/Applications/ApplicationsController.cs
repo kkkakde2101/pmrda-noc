@@ -7,9 +7,11 @@ using PMRDA.Api.Domain;
 
 namespace PMRDA.Api.Features.Applications;
 
-[ApiController, Route("api/applications")]
+[ApiController, Authorize, Route("api/applications")]
 public sealed class ApplicationsController(AppDbContext db, ICurrentUser currentUser) : ControllerBase
 {
+    private const string StaffRoles = $"{nameof(SystemRole.Assistant)},{nameof(SystemRole.Superintendent)},{nameof(SystemRole.Authority)},{nameof(SystemRole.SuperAdmin)}";
+
     // ---- List (applicant sees their own; staff sees all) ----
     [HttpGet]
     public async Task<PagedResult<ApplicationListItem>> List([FromQuery] ApplicationQuery q, CancellationToken ct)
@@ -46,7 +48,7 @@ public sealed class ApplicationsController(AppDbContext db, ICurrentUser current
     }
 
     // ---- Review queue (staff only — non-draft, non-terminal) ----
-    [HttpGet("review-queue")]
+    [HttpGet("review-queue"), Authorize(Roles = StaffRoles)]
     public async Task<PagedResult<ApplicationListItem>> ReviewQueue([FromQuery] ApplicationQuery q, CancellationToken ct)
     {
         var terminal = new[] { ApplicationStatus.Draft, ApplicationStatus.Approved, ApplicationStatus.Rejected };
@@ -145,7 +147,7 @@ public sealed class ApplicationsController(AppDbContext db, ICurrentUser current
     }
 
     // ---- Staff action (scrutiny / review / decision) ----
-    [HttpPost("{id:int}/action")]
+    [HttpPost("{id:int}/action"), Authorize(Roles = StaffRoles)]
     public async Task<ActionResult<ApplicationDetailDto>> Action(int id, [FromBody] ReviewActionInput input, CancellationToken ct)
     {
         var app = await db.Applications.Include(x => x.WorkflowHistory).FirstOrDefaultAsync(x => x.Id == id, ct);

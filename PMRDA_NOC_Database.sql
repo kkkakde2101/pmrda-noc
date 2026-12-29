@@ -151,6 +151,62 @@ CREATE TABLE InspectionReports (
 );
 GO
 
+-- Online payments (HDFC Collect Now / Razorpay)
+SET QUOTED_IDENTIFIER ON;   -- sqlcmd turns this off; the filtered index needs it
+GO
+IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'PaymentOrders')
+CREATE TABLE PaymentOrders (
+    Id                  INT                 IDENTITY(1,1)   PRIMARY KEY,
+    PublicId            UNIQUEIDENTIFIER    NOT NULL,
+    DraftRef            UNIQUEIDENTIFIER    NOT NULL,
+    KeyId               NVARCHAR(50)        NOT NULL,
+    GatewayOrderId      NVARCHAR(50)        NULL,
+    AmountPaise         BIGINT              NOT NULL,
+    Currency            NVARCHAR(3)         NOT NULL,
+    Status              INT                 NOT NULL,   -- 0=Created 1=Processing 2=Paid 3=Failed 4=Refunded
+    GatewayPaymentId    NVARCHAR(50)        NULL,
+    ChallanNumber       NVARCHAR(50)        NULL,
+    Method              NVARCHAR(30)        NULL,
+    ErrorDescription    NVARCHAR(MAX)       NULL,
+    CreatedAt           DATETIME2           NOT NULL,
+    PaidAt              DATETIME2           NULL,
+    LastCheckedAt       DATETIME2           NULL,
+    RowVersion          ROWVERSION          NOT NULL,
+    CONSTRAINT UQ_PaymentOrders_PublicId UNIQUE (PublicId),
+    INDEX IX_PaymentOrders_DraftRef (DraftRef),
+    INDEX IX_PaymentOrders_GatewayOrderId UNIQUE (GatewayOrderId) WHERE GatewayOrderId IS NOT NULL
+);
+GO
+
+-- Every payment tried against an order, including failed ones
+IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'PaymentAttempts')
+CREATE TABLE PaymentAttempts (
+    Id                  INT             IDENTITY(1,1)   PRIMARY KEY,
+    PaymentOrderId      INT             NOT NULL        REFERENCES PaymentOrders(Id),
+    GatewayPaymentId    NVARCHAR(50)    NOT NULL,
+    Status              NVARCHAR(20)    NOT NULL,
+    AmountPaise         BIGINT          NOT NULL,
+    Method              NVARCHAR(30)    NULL,
+    ErrorCode           NVARCHAR(100)   NULL,
+    ErrorDescription    NVARCHAR(MAX)   NULL,
+    CreatedAt           DATETIME2       NOT NULL,
+    UpdatedAt           DATETIME2       NOT NULL,
+    CONSTRAINT UQ_PaymentAttempts_GatewayPaymentId UNIQUE (GatewayPaymentId)
+);
+GO
+
+-- Gateway request/response log (needed for the bank's security audit)
+IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'PaymentLogs')
+CREATE TABLE PaymentLogs (
+    Id                  BIGINT          IDENTITY(1,1)   PRIMARY KEY,
+    PaymentOrderId      INT             NOT NULL        REFERENCES PaymentOrders(Id),
+    Kind                NVARCHAR(40)    NOT NULL,
+    Payload             NVARCHAR(MAX)   NOT NULL,
+    CreatedAt           DATETIME2       NOT NULL,
+    INDEX IX_PaymentLogs_PaymentOrderId (PaymentOrderId)
+);
+GO
+
 -- =============================================================================
 -- SEED DATA — Demo users
 -- Passwords are BCrypt hashes of "Password@123"

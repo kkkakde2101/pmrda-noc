@@ -115,6 +115,7 @@ export interface ApplicationDetail {
   challanAmount?: number;
   challanDate?: string;
   challanAttached: boolean;
+  gatewayPaymentId?: string;
   // Workflow
   documents: DocumentItem[];
   workflowHistory: WorkflowAction[];

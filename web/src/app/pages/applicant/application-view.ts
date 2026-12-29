@@ -158,6 +158,7 @@ import { StatusBadge } from '../../shared/ui';
                 <dl class="detail-list">
                   @if (a.challanNumber) { <dt>Challan No.</dt><dd>{{ a.challanNumber }}</dd> }
                   @if (a.challanAmount) { <dt>Amount</dt><dd>₹{{ a.challanAmount }}</dd> }
+                  @if (a.gatewayPaymentId) { <dt>Payment ID</dt><dd>{{ a.gatewayPaymentId }}</dd> }
                   @if (a.challanDate) { <dt>Date</dt><dd>{{ formatDate(a.challanDate) }}</dd> }
                 </dl>
               </div>
